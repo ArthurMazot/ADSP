@@ -24,6 +24,7 @@
 \usetikzlibrary{positioning,arrows.meta}
 \usepackage{url}
 \usepackage{microtype}
+\usepackage{dblfloatfix}              % figuras de duas colunas também no rodapé
 
 \pagestyle{empty}                     % não numerar as páginas
 \setlength{\parindent}{3.5mm}
@@ -79,8 +80,8 @@
    para Apoio à Calibração\par}
   \vspace{16pt}
   \begin{tabular}{@{}c@{\hspace{30mm}}c@{}}
-    {\fontsize{12}{14}\selectfont Arthur Mazot} &
-    {\fontsize{12}{14}\selectfont Sophia Mendes} \\[2pt]
+    {\fontsize{12}{14}\selectfont Arthur Lunardi Mazot} &
+    {\fontsize{12}{14}\selectfont Sophia Mendes da Silveira} \\[2pt]
     Escola Politécnica & Escola Politécnica \\
     Pontifícia Universidade Católica do RS & Pontifícia Universidade Católica do RS \\
     Av. Ipiranga, 6681 & Av. Ipiranga, 6681 \\
@@ -99,7 +100,7 @@
 {\fontsize{9}{11}\selectfont\bfseries
 \noindent\textit{Resumo} -- Este trabalho apresenta um sistema para a leitura
 automática do display de sete segmentos de multímetros digitais durante
-procedimentos de calibração, a partir das imagens de uma webcam. O operador
+procedimentos de calibração, a partir das imagens de uma câmera. O operador
 seleciona a região do display, e o sistema extrai o recorte como a mediana de
 oito quadros consecutivos, avalia a qualidade da imagem (luminosidade,
 contraste, reflexos e nitidez), envia o recorte a um modelo de reconhecimento
@@ -108,8 +109,14 @@ mudança de casas decimais, câmera movida e valor fora da faixa esperada. Cada
 leitura é classificada como válida, duvidosa ou falha e registrada num arquivo
 CSV, junto com o recorte usado. O sistema foi implementado em Python, com
 OpenCV e uma interface em Tkinter organizada em três etapas: visualização,
-configuração e captura.\footnote{Trabalho final da disciplina Aplicações de
-DSP, Escola Politécnica, PUCRS, 2026.}\par}
+configuração e captura. Em fotografias de displays de dois modelos de
+multímetros do Labelo (Fluke 189 e Minipa ET-1507B), as oito leituras foram
+exatas. Em um terceiro modelo (Minipa ET-1002), testado na bancada com a
+webcam, a leitura foi correta em 8 de 8 casos com a imagem em condições ideais
+e em 6 de 8 com reflexos e outros problemas de imagem, situação em que o
+sistema avisa o operador e indica como corrigir a imagem, inclusive nas duas
+leituras incorretas.\footnote{Trabalho
+final da disciplina Aplicações de DSP, Escola Politécnica, PUCRS, 2026.}\par}
 
 % ============================================================================
 \section{Introdução}
@@ -130,7 +137,7 @@ baixo contraste entre segmentos e fundo, reflexos da iluminação do ambiente e
 de LEDs próximos, cintilação e variação da quantidade de dígitos, do ponto
 decimal e dos símbolos de unidade entre modelos.
 
-Este trabalho descreve um sistema que automatiza essa leitura com uma webcam
+Este trabalho descreve um sistema que automatiza essa leitura com uma câmera
 comum. A ênfase está no processamento de sinais aplicado à imagem: a redução de
 ruído por mediana temporal, as métricas usadas para decidir se a imagem tem
 qualidade suficiente para ser lida, a detecção de deslocamento da câmera por
@@ -142,9 +149,13 @@ plataforma Roboflow \cite{roboflow}.
 \section{Visão Geral do Sistema}
 % ============================================================================
 
-O sistema é composto por uma webcam USB apontada para o display do multímetro e
-por um computador com Windows. A câmera é configurada para 1920 × 1080 pixels
-no formato MJPG e é lida por uma \textit{thread} dedicada, que mantém sempre o
+O sistema é composto por uma câmera apontada para o display do multímetro e
+por um computador com Windows. Serve qualquer câmera reconhecida pelo sistema
+operacional como dispositivo de vídeo (webcam USB, câmera integrada etc.),
+escolhida pelo operador na interface. O programa solicita 1920 × 1080 pixels em
+MJPG, valores dos testes, e usa a resolução que a câmera entregar; basta o
+display ficar legível, o que o teste de qualidade verifica. A câmera é lida por
+uma \textit{thread} dedicada, que mantém sempre o
 quadro mais recente. Assim, a pré-visualização da interface e a captura das
 leituras funcionam em paralelo, sem que uma espere pela outra.
 
@@ -180,7 +191,7 @@ o da leitura e as condições de captura mudam lentamente.
   lateral/.style={draw, dashed, align=center, font=\footnotesize,
                   minimum width=24mm, minimum height=6.5mm, inner sep=2pt},
   seta/.style={-{Stealth[length=2mm]}}]
-  \node[bloco] (cam) {Webcam (1920 × 1080, MJPG)};
+  \node[bloco] (cam) {Câmera (ex.: 1920 × 1080, MJPG)};
   \node[bloco, below=of cam] (roi) {Recorte da região do display};
   \node[bloco, below=of roi] (med) {Mediana de $N = 8$ quadros};
   \node[bloco, below=of med] (lei) {Reconhecimento dos dígitos\\(Roboflow)};
@@ -339,12 +350,31 @@ normalização tornam o teste insensível a variações uniformes de brilho.
 
 O recorte filtrado é enviado a um \textit{workflow} hospedado no Roboflow
 \cite{roboflow}, que detecta os dígitos de sete segmentos e devolve o texto
-lido. Como o formato da resposta pode variar (texto, número, lista ou
+lido.
+
+A escolha de um \textit{workflow} pronto (``Seven Segment Multi-Display
+Reader'') em vez de um modelo próprio, como um detector YOLO, foi motivada
+pelos dados disponíveis: o treinamento recomendado exige da ordem de 1500
+imagens rotuladas por classe \cite{ultralytics}, com variedade de modelos de
+multímetro e rotulagem manual, o que não era viável no prazo do projeto. Mesmo
+o exemplo de OCR de sete segmentos da MathWorks \cite{mathworks} usa 119
+imagens rotuladas à mão e chega a cerca de 89\% de acerto por caractere. Em
+troca, o sistema passa a depender de um serviço externo (internet e chave de
+acesso), e o modelo não pode ser controlado por dentro.
+
+Como o formato da resposta pode variar (texto, número, lista ou
 dicionário), um interpretador extrai dela o valor numérico, o texto exatamente
-como aparece no display (por exemplo, ``-03.2'') e, quando houver, a unidade.
-Do texto também se obtém o número de casas decimais, que representa a
-resolução atual do display. A unidade informada pelo operador tem prioridade
-sobre a devolvida pelo modelo. Erros de rede, de chave de acesso ou de limite
+como aparece no display (por exemplo, ``-03.2''). O acesso ao serviço exige uma
+chave de API privada, que identifica a conta do Roboflow \cite{roboflowkey}. Por
+isso ela não fica no código nem no repositório. O operador a informa no campo
+da etapa de configuração ou diretamente no arquivo \texttt{config.json}, que
+fica fora do controle de versão; também pode usar a variável de ambiente
+\texttt{ROBOFLOW\_API\_KEY}, recomendada pela documentação. Sem chave, a captura
+não inicia. Uma chave exposta deve ser substituída no Roboflow. Do texto
+também se obtém o número de casas decimais, que representa a resolução atual do display. A
+unidade registrada é sempre a informada (opcionalmente) pelo operador na
+etapa de configuração: a devolvida pelo modelo é ignorada, pois em displays de corrente
+alternada ela pode vir como ``AC'' em vez da grandeza (``V''). Erros de rede, de chave de acesso ou de limite
 de uso não interrompem a captura: a leitura é marcada como vazia e o erro é
 registrado.
 
@@ -393,20 +423,75 @@ decimais do display), unidade, ponto de calibração, ciclo, estado, caminho do
 recorte salvo, alertas e resposta bruta do modelo. O arquivo usa ponto e
 vírgula como separador e ponto como separador decimal, e cada linha é gravada
 em disco imediatamente, para que nada se perca se o programa for interrompido.
+O registro é opcional. Quando ligado, o arquivo é criado na pasta
+\texttt{logs}, com o nome informado pelo operador; se o nome ficar em branco, o
+programa usa a data e a hora da captura
+(\texttt{leituras\_AAAAMMDD\_HHMMSS.csv}), e cada captura gera um arquivo novo.
 Se o nome escolhido já existir, as novas leituras são acrescentadas ao final,
-o que permite reunir vários pontos de calibração num só arquivo.
+o que permite reunir vários pontos de calibração num só arquivo. O salvamento
+do recorte de cada leitura também é opcional.
 
 % ============================================================================
 \section{Interface e Arquitetura}
 % ============================================================================
 
-A interface (Tkinter) mostra a imagem da câmera à esquerda e as três abas de
-trabalho à direita. Na primeira aba, o teste de qualidade é executado ao vivo
-sobre a mediana dos últimos cinco quadros, e as métricas atuais são exibidas ao
-lado das métricas da referência. Na segunda, os parâmetros da captura são
-validados antes do início. Na terceira, o último valor lido aparece em
-destaque, com a cor do seu estado, acompanhado da lista de alertas, da tabela
-de leituras e do recorte usado.
+A interface (Tkinter) mostra a imagem da câmera à esquerda e as três etapas em
+abas à direita (Fig.~\ref{fig:janela}). A paleta é cinza, azul e preto, com
+âmbar e vermelho para avisos e falhas, e os botões mudam de cor ao receber o
+mouse e ao serem clicados. O índice da câmera é escolhido no campo ``Câmera'',
+acima da imagem.
+
+\setcounter{subsubsection}{0}
+\subsubsection{Visualização}
+O operador arrasta um retângulo sobre o display, e o teste de qualidade roda ao
+vivo sobre a mediana dos últimos cinco quadros do recorte. As métricas atuais
+aparecem ao lado das da referência; a que passa do limite fica em âmbar, o
+título muda para ``Atenção: ajuste a imagem'' e cada problema vem com a
+sugestão de correção (Fig.~\ref{fig:paineis}a). A referência pode ser definida
+pela imagem atual, salva, carregada ou removida.
+
+\subsubsection{Configuração}
+Reúne intervalo, número de leituras, registro (opcional, com nome do arquivo),
+unidade, ponto de calibração, ciclo, faixa esperada, alertas por valor e
+parâmetros avançados (Fig.~\ref{fig:paineis}b). Os alertas por valor aceitam
+várias regras, cada uma com uma condição ($\ge$, $\le$, $>$, $<$) e um limite.
+Abaixo do intervalo, a tela informa o limite do serviço (20 requisições por
+segundo), o intervalo real e as leituras por minuto (em âmbar se a resposta for
+mais lenta que o intervalo) e recusa intervalos menores que 0.05~s. Antes de
+iniciar, a configuração é validada: números mal formatados ou um mínimo maior
+que o máximo são recusados com uma mensagem, e a falta da chave do Roboflow
+leva ao campo da chave. Durante a captura, os campos ficam bloqueados.
+
+\subsubsection{Captura}
+O último valor lido aparece em destaque, na cor do estado (azul para válida,
+âmbar para duvidosa, vermelho para falha), com o recorte usado, a barra de
+progresso, o tempo de resposta do serviço e o intervalo real; se o serviço
+recusar por excesso de requisições, informa quanto vai aguardar. Abaixo, a
+lista de alertas (hora, número e mensagem) e a tabela de leituras, mais
+recentes primeiro e coloridas pelo estado (Fig.~\ref{fig:paineis}c). Ao final,
+pelo limite de leituras ou pelo botão ``Parar'', a barra de estado informa
+quantas leituras foram feitas e onde foram gravadas.
+
+\begin{figure*}[!t]
+\centering
+\includegraphics[width=0.40\textwidth]{figuras/fig_gui_janela.png}
+\caption{Janela do programa na etapa de visualização: imagem da câmera com o
+display selecionado, teste de qualidade ao vivo e imagem de referência. A
+imagem usada é uma fotografia de teste de um Fluke 189.}
+\label{fig:janela}
+\end{figure*}
+
+\begin{figure*}[!t]
+\centering
+\includegraphics[width=0.82\textwidth]{figuras/fig_gui_paineis.png}
+\caption{As três etapas. (a) Visualização, com uma imagem estourada e com
+reflexo (simulados sobre a fotografia): o teste de qualidade destaca as
+métricas fora do limite e sugere a correção. (b) Configuração, com o limite do
+serviço, o registro, a faixa esperada e uma regra de alerta por valor.
+(c) Captura, com o tempo de resposta do serviço, leituras válidas e uma leitura
+duvidosa por alerta de valor (leitura $\ge 49.96$).}
+\label{fig:paineis}
+\end{figure*}
 
 A captura é executada numa \textit{thread} separada, que mede o intervalo entre
 os inícios de captura, de modo que o tempo de resposta do modelo não se acumula
@@ -418,6 +503,108 @@ independente da interface, que também pode ser usado pela linha de comando.
 % ============================================================================
 \section{Resultados e Discussão}
 % ============================================================================
+
+\subsection{Setup Experimental}
+
+A Fig.~\ref{fig:setup} mostra a bancada de teste. O multímetro fica apoiado num
+suporte, e uma webcam USB externa, posicionada acima dele, é apontada para o
+display; a webcam integrada do computador não é usada. Essa foi a câmera dos
+testes (1920 × 1080, MJPG), mas o sistema aceita qualquer outra; como os
+limites do teste de qualidade foram definidos com capturas dela, com outra
+convém definir uma imagem de referência (Seção~III). O computador (um notebook
+com Windows) executa a interface, a captura e o envio dos recortes ao Roboflow
+pela internet, e os testes de bancada usaram um multímetro Minipa ET-1002. Para
+avaliar o reconhecimento em displays de outros modelos, usamos também oito
+fotografias de multímetros reais do Labelo.
+
+\begin{figure}[!t]
+\centering
+\includegraphics[width=0.46\columnwidth]{figuras/fig_setup.jpg}
+\caption{Bancada de teste: o multímetro (Minipa ET-1002) no suporte, a webcam
+USB externa acima dele e o computador com a interface em execução. A tela
+mostra uma leitura marcada como duvidosa, com alertas de salto brusco e de
+reflexo no display.}
+\label{fig:setup}
+\end{figure}
+
+\subsection{Leitura em Diferentes Modelos}
+
+As fotografias do Labelo mostram dois modelos (Fig.~\ref{fig:modelos}): o
+Fluke 189, em cinco fotografias, com display de quatro a cinco dígitos, barra
+analógica e indicação MANUAL, e o Minipa ET-1507B, em três, com as indicações
+AC, T-RMS e AUTO APO. O ET-1002 usado na bancada é um terceiro modelo, diferente
+dos dois: o seu display é mais simples, sem barra analógica nem indicações de
+tipo de medida. Cada fotografia foi apresentada ao sistema como se fosse o
+quadro da webcam: marcamos o retângulo do display como faria o operador e
+executamos uma captura completa (mediana, teste de qualidade, leitura e
+classificação), com a unidade V informada. O valor de referência é o que
+aparece no display, conferido visualmente.
+
+\begin{figure}[!t]
+\centering
+\includegraphics[width=0.8\columnwidth]{figuras/fig_modelos.png}
+\caption{Displays dos três modelos: (a) Fluke 189, (b) Minipa ET-1507B e
+(c) Minipa ET-1002.}
+\label{fig:modelos}
+\end{figure}
+
+\begin{table}[!t]
+\centering
+\caption{Leitura das fotografias do Labelo}
+\label{tab:modelos}
+\footnotesize
+\begin{tabular}{@{}c l c c l@{}}
+\toprule
+N.º & Modelo & Display & Leitura & Estado \\
+\midrule
+1 & ET-1507B & 09.97  & 09.97  & válida \\
+2 & Fluke 189 & 94.92 & 94.92  & válida \\
+3 & Fluke 189 & 94.92 & 94.92  & válida \\
+4 & Fluke 189 & 94.92 & 94.92  & válida \\
+5 & Fluke 189 & 49.960 & 49.960 & válida \\
+6 & Fluke 189 & 49.959 & 49.959 & válida \\
+7 & ET-1507B & 094.8  & 094.8  & válida \\
+8 & ET-1507B & 49.90  & 49.90  & válida \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+As oito leituras foram exatas, inclusive nas casas decimais: 49.960 e 49.959
+foram distinguidos, e o zero à esquerda de 094.8 foi mantido. Todas foram
+classificadas como válidas, e o teste de qualidade não apontou problemas: fundo
+entre 211 e 226, contraste entre 124 e 138, reflexo de no máximo 0.13\% e
+nitidez entre 2.9 e 3.9, dentro dos limites da Tabela~\ref{tab:limites}. Os
+textos em volta dos dígitos (AC, V, AUTO APO, MANUAL e a escala da barra
+analógica) não atrapalharam, pois o interpretador usa o primeiro número da
+resposta do modelo. Como são fotografias, e não quadros da webcam, e cada uma
+foi lida uma só vez, esse resultado avalia o reconhecimento em modelos
+diferentes, e não a captura nem a estabilidade da leitura no tempo.
+
+\subsection{Condições Ideais e Duvidosas}
+
+Com o ET-1002 e a webcam, repetimos as leituras em duas condições: ideal, em
+que a etapa de visualização indica ``Qualidade OK'', e duvidosa, com reflexo e
+outros problemas de imagem. Foram feitas oito leituras em cada condição. Na
+condição ideal, as oito foram corretas (8/8); na duvidosa, seis das oito
+(6/8). Nas duas leituras incorretas, o sistema sinalizou que a condição de
+captura não era ideal e apontou a correção, mas a medição foi feita com valores
+diferentes dos da imagem registrada.
+
+Esse resultado reflete a forma como o sistema foi pensado: a comunicação com o
+operador é parte da solução, e não apenas o valor lido. Quando a imagem piora,
+o teste de qualidade passa a indicar ``Atenção: ajuste a imagem'', destaca em
+âmbar a métrica fora do limite e sugere a correção (por exemplo, mudar o ângulo
+da luz ou da câmera, no caso de um reflexo). Durante a captura, a leitura
+recebe o estado \textit{duvidosa}, os alertas de qualidade, de salto brusco e de
+casas decimais entram na lista, e o recorte e a resposta bruta do modelo ficam
+no registro para conferência. O operador contorna a situação sem depender de
+uma leitura isolada: corrige a iluminação, o ângulo ou o foco, confere na
+própria etapa de visualização que a qualidade voltou ao normal e retoma a
+captura, o que corresponde à condição ideal. A Fig.~\ref{fig:setup} mostra um
+desses momentos, com uma leitura marcada como duvidosa por salto brusco e por
+reflexo no display.
+
+\subsection{Discussão}
 
 Os limites absolutos da Tabela~\ref{tab:limites} foram definidos a partir de
 capturas reais do projeto, separadas em imagens boas e ruins. Nas fotos
@@ -437,25 +624,56 @@ o processamento e evita artefatos introduzidos pelos filtros.
 
 A principal limitação do sistema é a dependência do serviço externo de
 reconhecimento: cada leitura exige uma requisição pela internet, sujeita à
-latência da rede e a limites de uso. Por isso, o intervalo mínimo entre
-leituras fica na ordem de segundos, o que é adequado à calibração, em que cada
-ponto é mantido estável por um tempo, mas não ao acompanhamento de grandezas
-que variam rapidamente. Além disso, o alerta de casas decimais não distingue um
+latência da rede e a limites de uso. A latência de uma requisição variou de
+0.9 a 3.6~s (média de 2.7~s numa medição de 8 requisições e de 1.1~s noutra de
+10), e a captura dos oito quadros da mediana leva cerca de 0.25~s. Como as
+leituras são feitas uma por vez, o ritmo é de uma leitura a cada 1 a 3~s, e um
+intervalo menor que a latência não é cumprido: a leitura seguinte começa assim
+que a anterior termina. Isso é adequado à calibração, em que cada ponto é
+mantido estável, mas não ao acompanhamento de grandezas que variam
+rapidamente.
+
+Quanto aos limites do serviço, a documentação do Roboflow informa que a API
+\textit{serverless} atende até 20 requisições por segundo \cite{roboflowpar} e
+que, ao exceder o limite, responde com o código 429, caso em que se recomenda
+reduzir a taxa e tentar de novo com espera crescente \cite{roboflowprod}. O
+sistema adota esse limite no código: recusa intervalos menores que 0.05~s
+(1/20~s), usa um limitador de janela deslizante que nunca envia mais de 20
+requisições em 1~s e, ao receber um 429, avisa o operador e espera 2, 4, 8~s,
+até 60~s, antes da próxima leitura; a leitura recusada é registrada como falha,
+e não repetida. Como a latência é de alguns segundos, uma só câmera não chega
+perto de 20 requisições por segundo (quatro requisições em paralelo foram
+atendidas sem erro, em 3.4~s): o gargalo é a latência. O uso consome créditos
+da conta \cite{roboflowprice}, o que limita o total de leituras; os limites do
+plano usado não foram verificados. Além disso, o alerta de casas decimais não distingue um
 erro do modelo de uma troca legítima de escala, cabendo ao operador conferir o
 recorte salvo.
+
+O aviso de qualidade não impede uma leitura errada: nas duas incorretas do
+ET-1002 o sistema avisou o operador, mas o valor lido continuou diferente do
+display. Por isso a leitura duvidosa é registrada, e o recorte fica salvo.
+
+Os testes são pequenos: oito fotografias de dois modelos e 16 leituras de um
+terceiro, o que indica a viabilidade da abordagem, mas não permite estimar uma
+taxa de acerto. Em uma fotografia do ET-1002, fora dos testes, o modelo
+devolveu ``-000.0'' para ``-00.0'': o valor não muda, mas o texto devolvido nem
+sempre coincide com o do display.
 
 % ============================================================================
 \section{Conclusão}
 % ============================================================================
 
 Foi desenvolvido um sistema de leitura automática de displays de multímetros
-com uma webcam comum, voltado à calibração. Mais do que reconhecer os dígitos,
+com uma câmera comum, voltado à calibração. Mais do que reconhecer os dígitos,
 o sistema procura garantir que cada leitura seja confiável: a mediana temporal
 remove ruído e cintilação sem perder resolução, as métricas de qualidade
 indicam ao operador como corrigir a iluminação e o foco, a correlação
 normalizada detecta deslocamentos da câmera, e as regras de validação marcam
 como duvidosos os valores suspeitos, mantendo o recorte de cada leitura para
-conferência. Como trabalhos futuros, pretende-se substituir o serviço externo
+conferência. Nos testes, as leituras foram exatas nas oito fotografias de dois
+modelos e em 8 de 8 casos, com a imagem em condições ideais, num terceiro
+modelo; em condições duvidosas, 6 de 8, situação em que o principal recurso é
+o aviso ao operador. Como trabalhos futuros, pretende-se substituir o serviço externo
 por um modelo executado localmente e implementar a decodificação dos sete
 segmentos por algoritmo, sem modelo treinado, compatível com displays de
 diferentes quantidades de dígitos.
@@ -494,6 +712,33 @@ Conference on Pattern Recognition}, 2000, vol. 3, pp. 314--317.
 \bibitem{lewis}
 J. P. Lewis, ``Fast normalized cross-correlation,'' in \textit{Proceedings of
 Vision Interface}, 1995, pp. 120--123.
+
+\bibitem{ultralytics}
+Ultralytics, ``Tips for best training results,'' \textit{YOLOv5 Documentation}.
+[Online]. Disponível em:
+\url{https://docs.ultralytics.com/yolov5/tutorials/tips-for-best-training-results}
+
+\bibitem{mathworks}
+MathWorks, ``Train custom OCR model to detect seven-segment digits,''
+\textit{Computer Vision Toolbox Documentation}. [Online]. Disponível em:
+\url{https://www.mathworks.com/help/vision/ug/train-custom-ocr-model-to-detect-seven-segment-digits.html}
+
+\bibitem{roboflowkey}
+Roboflow, Inc., ``Authentication,'' \textit{Roboflow Documentation}. [Online].
+Disponível em: \url{https://docs.roboflow.com/reference/authentication/authentication}
+
+\bibitem{roboflowpar}
+Roboflow, Inc., ``Parallel inference requests with Roboflow,'' \textit{Roboflow
+Blog}. [Online]. Disponível em: \url{https://blog.roboflow.com/parallel-inference/}
+
+\bibitem{roboflowprod}
+Roboflow, Inc., ``Production checklist,'' \textit{Roboflow Documentation}.
+[Online]. Disponível em: \url{https://docs.roboflow.com/deployment/production-checklist}
+
+\bibitem{roboflowprice}
+Roboflow, Inc., ``Serverless Hosted API V2: pricing,'' \textit{Roboflow
+Documentation}. [Online]. Disponível em:
+\url{https://docs.roboflow.com/deploy/serverless-hosted-api-v2/pricing}
 
 \end{thebibliography}
 
