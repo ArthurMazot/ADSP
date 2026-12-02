@@ -7,3 +7,11 @@ config.json
 logs/
 leituras*.csv
 imagens_*/
+# arquivos auxiliares do LaTeX (o .tex e o .pdf do artigo ficam no repositório)
+*.aux
+*.log
+*.out
+*.toc
+*.synctex.gz
+*.fls
+*.fdb_latexmk

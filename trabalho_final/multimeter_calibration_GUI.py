@@ -56,8 +56,8 @@ FONT = ("Segoe UI", 10)
 FONT_BOLD = ("Segoe UI", 10, "bold")
 FONT_BIG = ("Consolas", 44, "bold")
 
-STATUS_COLOR = {"ok": BLUE_LIGHT, "duvidosa": AMBER, "falha": RED}
-STATUS_LABEL = {"ok": "OK", "duvidosa": "DUVIDOSA", "falha": "FALHA"}
+STATUS_COLOR = {"valida": BLUE_LIGHT, "duvidosa": AMBER, "falha": RED}
+STATUS_LABEL = {"valida": "VÁLIDA", "duvidosa": "DUVIDOSA", "falha": "FALHA"}
 RULE_OPS = {"maior ou igual a  (≥)": ">=", "menor ou igual a  (≤)": "<=",
             "maior que  (>)": ">", "menor que  (<)": "<"}
 RULE_SYMBOL = {">=": "≥", "<=": "≤", ">": ">", "<": "<"}
@@ -219,6 +219,7 @@ class App:
         self._init_vars()
         self._build()
         self._load_settings()
+        self._update_rate_hint()
         self._refresh_key_info()
         self._sync_log_state()
         self.show_quality(None)
@@ -241,7 +242,7 @@ class App:
     def _init_vars(self):
         v = tk.StringVar
         self.v_camera = v(value="0")
-        self.v_interval, self.v_max = v(value="2"), v(value="10")
+        self.v_interval, self.v_max = v(value="3"), v(value="10")
         self.value_rules: list[api.ValueAlert] = []
         self.v_rule_op = v(value=next(iter(RULE_OPS)))
         self.v_rule_value = v()
@@ -263,6 +264,10 @@ class App:
         self.v_state = v(value="Aguardando captura")
         self.v_progress = v(value="")
         self.v_keyinfo = v()
+        self.v_rate_hint = v()
+        self.v_latency = v(value="")
+        self._latencies: deque = deque(maxlen=20)   # tempos de resposta do serviço (s)
+        self._last_ts: Optional[datetime] = None
 
     def _build(self):
         root = self.root
@@ -395,6 +400,11 @@ class App:
         entry(g, 0, 2, "Limite de imagens", self.v_max)
         ttk.Label(g, text="0 = sem limite (use Parar)", style="Muted.TLabel").grid(
             row=1, column=0, columnspan=4, sticky="w")
+        self.lbl_rate = tk.Label(g, textvariable=self.v_rate_hint, bg=PANEL, fg=MUTED, font=FONT,
+                                 justify="left", anchor="w", wraplength=420)
+        self.lbl_rate.grid(row=2, column=0, columnspan=4, sticky="ew", pady=(4, 0))
+        self.v_interval.trace_add("write", lambda *_: self._update_rate_hint())
+        self.v_max.trace_add("write", lambda *_: self._update_rate_hint())
 
         g = group("Registro (log CSV)", 2)
         chk_log = ttk.Checkbutton(g, text="Gravar log (CSV)", variable=self.v_log_enabled,
@@ -494,7 +504,8 @@ class App:
         self.lbl_value = tk.Label(box, textvariable=self.v_value, bg=FIELD, fg=BLUE_LIGHT,
                                   font=FONT_BIG)
         self.lbl_value.grid(row=0, column=0, columnspan=2, pady=(8, 0))
-        self.lbl_state = tk.Label(box, textvariable=self.v_state, bg=FIELD, fg=MUTED, font=FONT)
+        self.lbl_state = tk.Label(box, textvariable=self.v_state, bg=FIELD, fg=MUTED, font=FONT,
+                                  anchor="w", justify="left", wraplength=290)
         self.lbl_state.grid(row=1, column=0, sticky="w", padx=10, pady=(0, 8))
         self.crop_canvas = tk.Canvas(box, width=150, height=56, bg=BLACK, highlightthickness=0)
         self.crop_canvas.grid(row=1, column=1, padx=10, pady=(0, 8))
@@ -506,6 +517,9 @@ class App:
         self.progress.grid(row=0, column=0, sticky="ew")
         ttk.Label(pr, textvariable=self.v_progress, style="Muted.TLabel", width=14,
                   anchor="e").grid(row=0, column=1, padx=(8, 0))
+        self.lbl_latency = tk.Label(pr, textvariable=self.v_latency, bg=PANEL, fg=MUTED, font=FONT,
+                                    anchor="w", justify="left", wraplength=440)
+        self.lbl_latency.grid(row=1, column=0, columnspan=2, sticky="ew", pady=(4, 0))
 
         ttk.Label(t, text="Alertas", style="Muted.TLabel").grid(row=4, column=0, sticky="w")
         body = ttk.Frame(t)
@@ -915,6 +929,9 @@ class App:
             self.progress.config(mode="indeterminate")
             self.progress.start(30)
         self.v_progress.set("0 leituras")
+        self.v_latency.set("")
+        self.lbl_latency.config(fg=MUTED)
+        self._last_ts = None
         self.v_state.set("Capturando…")
         self.v_status.set(f"Capturando a cada {cfg.interval_s:g} s. "
                           f"Log: {cfg.log_path or 'desligado'}")
@@ -959,8 +976,15 @@ class App:
         self.last_status = r.status
         self.v_value.set(f"{r.reading.text or '—'} {r.unit}".strip())
         self.lbl_value.config(fg=STATUS_COLOR[r.status])
-        self.v_state.set(f"Leitura {r.index} · {STATUS_LABEL[r.status]} · {r.timestamp:%H:%M:%S}")
         cfg = self.session.config
+        if r.backoff_s > 0:      # o serviço recusou por excesso de requisições (429)
+            self.lbl_state.config(fg=AMBER)
+            self.v_state.set(f"Leitura {r.index} · limite do serviço atingido: "
+                             f"aguardando {r.backoff_s:g} s")
+        else:
+            self.lbl_state.config(fg=MUTED)
+            self.v_state.set(f"Leitura {r.index} · {STATUS_LABEL[r.status]} · {r.timestamp:%H:%M:%S}")
+        self._show_latency(r, cfg)
         if cfg.max_images > 0:
             self.progress.config(value=r.index)
             self.v_progress.set(f"{r.index} / {cfg.max_images}")
@@ -976,6 +1000,59 @@ class App:
             self.alerts.insert(0, f"{r.timestamp:%H:%M:%S}  #{r.index}  {a.message}")
         if r.image_path:
             self.show_crop(r.image_path)
+
+    def _show_latency(self, r: api.CaptureResult, cfg: api.CaptureConfig):
+        """Tempo de resposta do serviço e intervalo real entre as leituras."""
+        if r.latency_s > 0:
+            self._latencies.append(r.latency_s)
+        avg = sum(self._latencies) / len(self._latencies) if self._latencies else 0.0
+        real = (r.timestamp - self._last_ts).total_seconds() if self._last_ts else None
+        self._last_ts = r.timestamp
+        text = f"Resposta do serviço: {r.latency_s:.1f} s (média {avg:.1f} s)"
+        if real is not None:
+            text += f" · intervalo real: {real:.1f} s"
+        slow = avg > cfg.interval_s
+        if slow:
+            text += (f"\nA resposta é mais lenta que o intervalo configurado ({cfg.interval_s:g} s): "
+                     f"as leituras saem a cada ~{avg:.1f} s.")
+        self.v_latency.set(text)
+        self.lbl_latency.config(fg=AMBER if slow else MUTED)
+        self._update_rate_hint()
+
+    def _update_rate_hint(self):
+        """Aba 2: limite do serviço e quantas leituras por minuto o intervalo permite."""
+        measured = bool(self._latencies)
+        lat = sum(self._latencies) / len(self._latencies) if measured else api.TYPICAL_LATENCY_S
+        try:
+            iv = float(self.v_interval.get().strip().replace(",", "."))
+        except ValueError:
+            iv = None
+        try:
+            n = int(self.v_max.get().strip())
+        except ValueError:
+            n = None
+        base = (f"Limite do serviço: {api.MAX_REQUESTS_PER_SECOND} requisições por segundo "
+                f"(intervalo mínimo {api.MIN_INTERVAL_S:g} s). Uma leitura leva cerca de {lat:.1f} s"
+                f"{' (medido)' if measured else ''}.")
+        color = MUTED
+        if iv is None:
+            text, color = "Informe o intervalo em segundos.", AMBER
+        elif iv < api.MIN_INTERVAL_S:
+            text, color = (f"Intervalo abaixo do mínimo ({api.MIN_INTERVAL_S:g} s): ajuste para "
+                           "continuar."), RED
+        else:
+            eff = max(iv, lat)
+            text = base + f" Intervalo real: ~{eff:.1f} s (≈ {60 / eff:.0f} leituras por minuto)."
+            if iv < lat:
+                text += f" Com {iv:g} s, as leituras saem no ritmo da resposta do serviço."
+                color = AMBER
+            if n and n > 0:
+                total = n * eff
+                text += f" {n} leituras levam ≈ {int(total // 60)} min {int(total % 60)} s."
+            elif n == 0:
+                text += " Sem limite de imagens, cada leitura consome créditos do Roboflow."
+        self.v_rate_hint.set(text)
+        self.lbl_rate.config(fg=color)
 
     def show_crop(self, path: str):
         img = cv2.imread(path)

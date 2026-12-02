@@ -41,6 +41,13 @@ python run.py multimeter_calibration_api.py --quality-only
 
   Também funciona digitar a chave na aba **2 · Configuração** (marcando "Gravar no config.json" para guardá-la) ou usar a variável de ambiente `ROBOFLOW_API_KEY`.
 
+## Limites do serviço
+
+1. O Roboflow atende até **20 requisições por segundo**; o programa recusa intervalos menores que 0,05 s e nunca envia mais que isso.
+2. Na prática, cada leitura leva de 1 a 3 s, então o intervalo real fica nessa faixa mesmo que você configure menos. A aba 2 mostra o intervalo real e as leituras por minuto, e a aba 3 mostra o tempo de resposta.
+3. Se o serviço responder "limite atingido" (erro 429), o programa avisa e espera 2, 4, 8 s (até 60 s) antes da próxima leitura.
+4. Cada leitura consome créditos da conta do Roboflow; com "Limite de imagens" em 0 a captura só para no botão Parar.
+
 ## Problemas comuns
 
 - **`python` não é reconhecido:** instale o Python em python.org e marque "Add Python to PATH", ou use `py run.py`.

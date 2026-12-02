@@ -36,19 +36,29 @@ Modo terminal (testa tudo sem front):
   (o log é criado na pasta logs; sem --log o nome é leituras_AAAAMMDD_HHMMSS.csv; --no-log desliga)
   python multimeter_calibration_api.py --quality-only      (só seleção + teste de qualidade)
 
+Limites do serviço (Roboflow serverless: até 20 requisições por segundo; ver o artigo):
+  - MIN_INTERVAL_S = 1/20 s é o menor intervalo aceito (CaptureConfig.validate);
+  - RateLimiter faz o RoboflowReader nunca passar de 20 requisições em 1 s;
+  - recusa 429 vira Reading.rate_limited e alerta "limite_requisicoes"; o CaptureWorker espera
+    2, 4, 8... s (até 60 s) antes da próxima leitura;
+  - CaptureResult.latency_s mostra quanto o serviço levou (de 0,9 a 3,6 s nas medições): na prática
+    é a latência, e não o limite de 20/s, que decide quantas leituras por minuto o sistema consegue.
+
 Correções em relação ao leitor_multimetro.py:
   - chave da API removida do código (MissingApiKeyError se não houver);
   - Camera com thread de captura: antes, median_crop segurava a trava por 8 frames e o preview
     travava a cada leitura; também passou a usar só frames novos (sem frame velho do buffer);
   - CaptureSession abria o arquivo de log antes de validar a câmera e a área (vazava o arquivo
     se desse erro); agora abre só depois de tudo validado;
-  - a unidade informada pelo operador tem prioridade sobre a que o leitor devolve;
+  - a unidade registrada é sempre a informada pelo operador; a que o leitor devolve é ignorada
+    (em displays AC o leitor devolvia "AC" no lugar de "V");
   - save_images (opcional) para não gravar um PNG por leitura.
 """
 from __future__ import annotations
 
 import argparse
 import csv
+from collections import deque
 import json
 import math
 import os
@@ -76,6 +86,14 @@ SETTINGS_DIR = Path.home() / ".multimeter_calibration"     # preferências da in
 CONFIG_FILE = Path(__file__).resolve().parent / "config.json"   # chave da API (fora do Git)
 CONFIG_KEY = "roboflow_api_key"
 LOGS_DIR = Path(__file__).resolve().parent / "logs"             # logs e imagens das capturas
+
+# Limites do serviço. A documentação do Roboflow informa que a API serverless atende até 20
+# requisições por segundo; acima disso responde 429 e recomenda tentar de novo com espera
+# crescente (ver as referências no artigo).
+MAX_REQUESTS_PER_SECOND = 20
+MIN_INTERVAL_S = 1 / MAX_REQUESTS_PER_SECOND   # menor intervalo aceito entre leituras (0,05 s)
+TYPICAL_LATENCY_S = 2.0                        # estimativa antes de medir (medido: 0,9 a 3,6 s, varia com a rede)
+RATE_LIMIT_BACKOFF_MAX_S = 60.0                # espera máxima depois de erros 429 seguidos
 
 Roi = tuple[int, int, int, int]   # (x, y, largura, altura)
 
@@ -451,6 +469,7 @@ class Reading:
     unit: str                # unidade, se o workflow devolver (senão "")
     raw: Any                 # resposta bruta do campo readings
     error: str = ""          # erro da requisição, se houver
+    rate_limited: bool = False   # True se o serviço recusou por excesso de requisições (429)
 
     @property
     def decimals(self) -> int:
@@ -503,17 +522,53 @@ def parse_readings(readings: Any) -> tuple[Optional[float], str, str]:
     return None, str(readings), ""
 
 
+class RateLimiter:
+    """Garante no máximo `max_calls` chamadas em qualquer janela de `period` segundos
+    (janela deslizante). acquire() espera, se preciso. Seguro entre threads."""
+
+    def __init__(self, max_calls: int = MAX_REQUESTS_PER_SECOND, period: float = 1.0):
+        self.max_calls, self.period = max_calls, period
+        self._times: deque = deque()
+        self._lock = threading.Lock()
+
+    def acquire(self) -> float:
+        """Reserva uma chamada e devolve quanto teve de esperar (s)."""
+        waited = 0.0
+        while True:
+            with self._lock:
+                now = time.monotonic()
+                while self._times and now - self._times[0] >= self.period:
+                    self._times.popleft()
+                if len(self._times) < self.max_calls:
+                    self._times.append(now)
+                    return waited
+                delay = self.period - (now - self._times[0])
+            time.sleep(delay)
+            waited += delay
+
+
+def is_rate_limit_error(error: BaseException) -> bool:
+    """True se o erro é a recusa do serviço por excesso de requisições (HTTP 429)."""
+    status = getattr(error, "status_code", None) or \
+        getattr(getattr(error, "response", None), "status_code", None)
+    text = str(error).lower()
+    return status == 429 or "429" in text or "too many requests" in text
+
+
 class RoboflowReader:
     """Envia o recorte ao workflow do Roboflow e interpreta a resposta.
 
         reader = RoboflowReader()          # chave: ver load_api_key()
         leitura = reader.read(img)         # -> Reading
 
+    Respeita o limite do serviço (MAX_REQUESTS_PER_SECOND): se necessário, read() espera antes de
+    enviar. Uma recusa por excesso de requisições (429) volta como Reading com rate_limited=True.
     Levanta MissingApiKeyError se não houver chave e ImportError se o inference-sdk faltar.
     """
 
     def __init__(self, api_key: Optional[str] = None, workspace: str = WORKSPACE,
-                 workflow: str = WORKFLOW, api_url: str = ROBOFLOW_URL):
+                 workflow: str = WORKFLOW, api_url: str = ROBOFLOW_URL,
+                 max_per_second: int = MAX_REQUESTS_PER_SECOND):
         key = (api_key or "").strip() or load_api_key()
         if not key:
             raise MissingApiKeyError(
@@ -522,8 +577,10 @@ class RoboflowReader:
         from inference_sdk import InferenceHTTPClient    # só exigido quem usa o leitor
         self.client = InferenceHTTPClient(api_url=api_url, api_key=key)
         self.workspace, self.workflow = workspace, workflow
+        self.limiter = RateLimiter(max_per_second)
 
     def read(self, img: np.ndarray) -> Reading:
+        self.limiter.acquire()
         try:
             result = self.client.run_workflow(workspace_name=self.workspace,
                                               workflow_id=self.workflow,
@@ -531,7 +588,8 @@ class RoboflowReader:
             output = result[0] if isinstance(result, list) and result else result
             raw = output.get("readings") if isinstance(output, dict) else output
         except Exception as error:                     # rede, chave, limite de uso...
-            return Reading(None, "", "", None, error=f"{type(error).__name__}: {error}")
+            return Reading(None, "", "", None, error=f"{type(error).__name__}: {error}",
+                           rate_limited=is_rate_limit_error(error))
         value, text, unit = parse_readings(raw)
         return Reading(value, text, unit, raw)
 
@@ -560,7 +618,8 @@ class ValueAlert:
 @dataclass
 class CaptureConfig:
     interval_s: float = 2.0                  # intervalo fixo entre capturas
-    max_images: int = 10                     # limite de imagens (0 = sem limite)
+    min_interval_s: float = MIN_INTERVAL_S   # menor intervalo aceito (limite de 20 requisições/s)
+    max_images: int = 10                    # limite de imagens (0 = sem limite)
     log_path: Optional[str] = None           # arquivo CSV (ver resolve_log_path); None = sem log
     unit: str = ""                           # unidade informada pelo operador (ex.: "V")
     calibration_point: Optional[str] = None  # opcional
@@ -579,8 +638,9 @@ class CaptureConfig:
     def validate(self) -> list[str]:
         """Problemas na configuração (lista vazia = ok). Útil para o front validar o formulário."""
         errors = []
-        if self.interval_s <= 0:
-            errors.append("O intervalo deve ser maior que zero.")
+        if self.interval_s < self.min_interval_s:
+            errors.append(f"O intervalo mínimo é {self.min_interval_s:g} s "
+                          f"(limite de {MAX_REQUESTS_PER_SECOND} requisições por segundo do serviço).")
         if self.max_images < 0:
             errors.append("O limite de imagens não pode ser negativo.")
         if self.n_frames < 1:
@@ -614,6 +674,9 @@ def evaluate_alerts(reading: Reading, previous: Optional[Reading], config: Captu
     if reading.value is None:
         detail = f" ({reading.error})" if reading.error else ""
         alerts.append(Alert("leitura_vazia", "Leitura vazia ou ilegível" + detail))
+    if reading.rate_limited:
+        alerts.append(Alert("limite_requisicoes",
+                            "Limite de requisições do serviço atingido: aguardando para tentar de novo"))
     if reading.value is not None and previous is not None and previous.value is not None:
         delta = abs(reading.value - previous.value)
         if config.max_jump_abs is not None:
@@ -648,10 +711,10 @@ def evaluate_alerts(reading: Reading, previous: Optional[Reading], config: Captu
 
 
 def reading_status(reading: Reading, alerts: list[Alert]) -> str:
-    """'falha' sem número; 'duvidosa' com qualquer alerta; 'ok' caso contrário."""
+    """'falha' sem número; 'duvidosa' com qualquer alerta; 'valida' caso contrário."""
     if reading.value is None:
         return "falha"
-    return "duvidosa" if alerts else "ok"
+    return "duvidosa" if alerts else "valida"
 
 
 def format_number(reading: Reading) -> str:
@@ -702,12 +765,14 @@ class CaptureResult:
     index: int                       # nº da captura (1, 2, ...)
     timestamp: datetime
     reading: Reading
-    unit: str                        # unidade final (da configuração ou do leitor)
-    status: str                      # "ok", "duvidosa", "falha"
+    unit: str                        # unidade informada pelo operador (config.unit)
+    status: str                      # "valida", "duvidosa", "falha"
     alerts: list[Alert]
     quality: Optional[QualityReport]  # None quando não foi verificada nesta captura
     moved: Optional[bool]             # idem
     image_path: str                   # "" se não salvou a imagem
+    latency_s: float = 0.0            # tempo que o leitor levou para responder
+    backoff_s: float = 0.0            # espera extra antes da próxima leitura (após erro 429)
 
     def line(self) -> str:
         """Resumo em uma linha (terminal / barra de status)."""
@@ -766,10 +831,13 @@ class CaptureSession:
         self.count += 1
         now = datetime.now()
         raw = self.camera.median_crop(self.roi, cfg.n_frames)
+        latency = 0.0
         if raw is None:
             reading = Reading(None, "", "", None, error="falha ao capturar a imagem")
         else:
+            t0 = time.monotonic()
             reading = self.reader.read(raw)
+            latency = time.monotonic() - t0       # tempo da resposta do leitor (inclui a rede)
 
         # Verificações periódicas (a 1ª captura sempre verifica)
         quality = moved = None
@@ -791,7 +859,7 @@ class CaptureSession:
             alerts = [a for a in alerts if a.code != "salto_brusco"]
             jumped = False
         status = reading_status(reading, alerts)
-        unit = cfg.unit or reading.unit          # o que o operador informou tem prioridade
+        unit = cfg.unit                          # só a unidade informada na tela 2 (a do leitor é ignorada)
 
         image_path = ""
         if raw is not None and self.images_dir is not None:
@@ -817,7 +885,7 @@ class CaptureSession:
             else:
                 self.previous, self._pending = reading, None
         return CaptureResult(self.count, now, reading, unit, status, alerts, quality, moved,
-                             image_path)
+                             image_path, latency_s=latency)
 
     def close(self):
         if self.logger:
@@ -850,15 +918,28 @@ class CaptureWorker(threading.Thread):
 
     def run(self):
         next_t = time.monotonic()
+        limited = 0                       # recusas 429 seguidas
         try:
             while not self._stop_event.is_set() and not self.session.finished:
                 result = self.session.capture_once()
+                extra = 0.0
+                if result.reading.rate_limited:
+                    # Limite do serviço: espera crescente (2, 4, 8... s, até o máximo) antes de
+                    # tentar de novo, como a documentação recomenda. A leitura não é repetida.
+                    limited += 1
+                    extra = min(RATE_LIMIT_BACKOFF_MAX_S, 2.0 ** limited)
+                    result.backoff_s = extra
+                else:
+                    limited = 0
                 self.results.put(result)
                 if self.on_result:
                     self.on_result(result)
-                # Intervalo fixo medido entre inícios de captura (não acumula o atraso da leitura)
-                next_t += self.session.config.interval_s
-                self._stop_event.wait(max(0.0, next_t - time.monotonic()))
+                # Intervalo fixo medido entre inícios de captura (não acumula o atraso da leitura).
+                # Se a resposta demorou mais que o intervalo, a próxima começa logo em seguida,
+                # sem "recuperar" o atraso com leituras em rajada.
+                now = time.monotonic()
+                next_t = max(next_t + self.session.config.interval_s, now + extra)
+                self._stop_event.wait(max(0.0, next_t - now))
         except BaseException as error:    # repassa ao front em vez de morrer em silêncio
             self.error = error
         finally:
@@ -917,12 +998,14 @@ def main():
     p.add_argument("--camera", type=int, default=0)
     p.add_argument("--width", type=int, default=1920)
     p.add_argument("--height", type=int, default=1080)
-    p.add_argument("--interval", type=float, default=2.0, help="segundos entre capturas")
+    p.add_argument("--interval", type=float, default=3.0,
+                   help=f"segundos entre capturas (mínimo {MIN_INTERVAL_S:g}; uma leitura leva "
+                        f"~{TYPICAL_LATENCY_S:g} s)")
     p.add_argument("--max-images", type=int, default=10, help="0 = sem limite (Ctrl+C para)")
     p.add_argument("--log", default="", help="nome do arquivo (criado na pasta logs); em branco: "
                                               "leituras_AAAAMMDD_HHMMSS.csv")
     p.add_argument("--no-log", action="store_true", help="não gravar o log CSV")
-    p.add_argument("--unit", default="")
+    p.add_argument("--unit", default="", help="unidade registrada no log (opcional)")
     p.add_argument("--point", help="ponto de calibração")
     p.add_argument("--cycle", help="ciclo")
     p.add_argument("--min", type=float, dest="min_expected")
